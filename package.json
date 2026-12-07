@@ -4,6 +4,11 @@
   "private": true,
   "description": "Dart Up! client PWA",
   "scripts": {
-    "build": "flutter build web --release"
+    "build": "flutter build web --release && npx sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out build/web/api/health.json --out build/web/version.json",
+    "health:emit": "sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out build/web/api/health.json --out build/web/version.json",
+    "postinstall": "sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out web/api/health.json --out web/version.json"
+  },
+  "devDependencies": {
+    "@digitalcanopy/health": "^0.2.0"
   }
 }
