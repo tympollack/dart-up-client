@@ -18,8 +18,3 @@
   Content-Type: application/json; charset=utf-8
   Cache-Control: no-store, no-cache, must-revalidate
   Access-Control-Allow-Origin: *
-
-/version.json
-  Content-Type: application/json; charset=utf-8
-  Cache-Control: no-store, no-cache, must-revalidate
-  Access-Control-Allow-Origin: *

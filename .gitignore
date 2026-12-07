@@ -46,4 +46,3 @@ app.*.map.json
 
 # Generated health telemetry emitted at build/install time
 web/api/health.json
-web/version.json
