@@ -8,3 +8,13 @@
 
 /flutter_service_worker.js
   Cache-Control: no-cache, no-store, must-revalidate
+
+/api/health
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: no-store, no-cache, must-revalidate
+  Access-Control-Allow-Origin: *
+
+/api/health.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: no-store, no-cache, must-revalidate
+  Access-Control-Allow-Origin: *

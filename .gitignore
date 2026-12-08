@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Generated health telemetry emitted at build/install time
+web/api/health.json
+node_modules/

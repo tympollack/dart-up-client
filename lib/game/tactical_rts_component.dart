@@ -1,14 +1,22 @@
+import 'dart:async';
+
 import 'package:flame/components.dart';
 import 'package:flame/events.dart';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'entities/entities.dart';
 import 'grid_layer.dart';
+import '../services/asset_registry_service.dart';
 
 /// Complete tactical RTS game subsystem integrating hex terrain,
 /// logistics tether power networks, defensive turrets, harvesters, and squad units.
 class TacticalRTSComponent extends PositionComponent with TapCallbacks {
   final TacticalHexGrid grid;
+  final AssetRegistryService assetRegistry;
+  final SupabaseClient? _supabaseClient;
+  final bool _hasCustomSupabaseClient;
+  final Duration catalogTimeout;
   late final HexGridComponent gridComponent;
   final List<DefensiveTurretComponent> turrets = [];
   final List<SquadUnitComponent> squadUnits = [];
@@ -16,7 +24,13 @@ class TacticalRTSComponent extends PositionComponent with TapCallbacks {
 
   TacticalRTSComponent({
     TacticalHexGrid? grid,
+    AssetRegistryService? assetRegistry,
+    SupabaseClient? supabaseClient,
+    this.catalogTimeout = AssetRegistryService.defaultCatalogTimeout,
   })  : grid = grid ?? TacticalHexGrid.createDefaultMap(),
+        assetRegistry = assetRegistry ?? AssetRegistryService.instance,
+        _supabaseClient = supabaseClient,
+        _hasCustomSupabaseClient = supabaseClient != null,
         super(anchor: Anchor.center) {
     double maxCoordDist = 5.0;
     if (this.grid.tiles.isNotEmpty) {
@@ -31,6 +45,22 @@ class TacticalRTSComponent extends PositionComponent with TapCallbacks {
   @override
   Future<void> onLoad() async {
     await super.onLoad();
+    assetRegistry.ensureSeedCatalogLoaded();
+
+    SupabaseClient? client = _supabaseClient;
+    if (!_hasCustomSupabaseClient) {
+      try {
+        client = Supabase.instance.client;
+      } catch (_) {
+        client = null;
+      }
+    }
+    unawaited(
+      assetRegistry.hydrateCatalog(
+        supabaseClient: client,
+        timeout: catalogTimeout,
+      ),
+    );
 
     // 1. Grid terrain & logistics tethers
     gridComponent = HexGridComponent(grid: grid);

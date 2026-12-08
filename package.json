@@ -4,6 +4,12 @@
   "private": true,
   "description": "Dart Up! client PWA",
   "scripts": {
-    "build": "flutter build web --release"
+    "build": "flutter build web --release && npm run health:emit && npm run health:verify",
+    "health:emit": "sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out build/web/api/health.json",
+    "health:verify": "node -e \"const fs=require('fs'); const p='build/web/api/health.json'; const d=JSON.parse(fs.readFileSync(p,'utf8')); if(!d||d.appId!=='dart-up'||!d.status) throw new Error('Invalid health payload');\"",
+    "postinstall": "sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out web/api/health.json"
+  },
+  "devDependencies": {
+    "@digitalcanopy/health": "^0.2.0"
   }
 }
