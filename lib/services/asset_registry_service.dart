@@ -102,6 +102,7 @@ class AssetRegistryService {
 
   static const String cdnBaseUrl = 'https://cdn.sunshade.icu/assets/kenney';
   static const String appScope = 'dart-up';
+  static const Duration defaultCatalogTimeout = Duration(seconds: 5);
 
   static const List<String> isometricTileKeys = [
     'tile-isometric-grass',
@@ -225,11 +226,13 @@ class AssetRegistryService {
   final ValueNotifier<int> swapRevision = ValueNotifier<int>(0);
   bool _hydrated = false;
   bool _hydratedFromRemote = false;
+  int _hydrationEpoch = 0;
   List<DartUpCatalogAsset> _cachedCatalog = seedCatalog;
 
   bool get isHydrated => _hydrated;
 
   void reset() {
+    _hydrationEpoch++;
     _overrides.clear();
     _catalogEntries.clear();
     _packOverrides.clear();
@@ -274,13 +277,24 @@ class AssetRegistryService {
     swapRevision.value++;
   }
 
+  /// Synchronously ensures built-in seed catalog assets are loaded without
+  /// overwriting an already-hydrated catalog.
+  void ensureSeedCatalogLoaded() {
+    if (_hydrated) return;
+    _hydratedFromRemote = false;
+    loadCatalog(seedCatalog, scope: appScope);
+  }
+
   Future<List<DartUpCatalogAsset>> hydrateCatalog({
     SupabaseClient? supabaseClient,
     bool force = false,
+    Duration timeout = defaultCatalogTimeout,
   }) async {
     if (_hydrated && !force && (supabaseClient == null || _hydratedFromRemote)) {
       return _cachedCatalog;
     }
+
+    final int epoch = ++_hydrationEpoch;
 
     if (supabaseClient != null) {
       try {
@@ -288,7 +302,12 @@ class AssetRegistryService {
             .schema('catalog')
             .from('assets')
             .select('app_scope, category, asset_key, cdn_url, metadata')
-            .inFilter('app_scope', [appScope, 'all']);
+            .inFilter('app_scope', [appScope, 'all'])
+            .timeout(timeout);
+
+        if (epoch != _hydrationEpoch) {
+          return _cachedCatalog;
+        }
 
         if (rows.isNotEmpty) {
           final parsed = rows
@@ -302,13 +321,22 @@ class AssetRegistryService {
           }
         }
       } catch (err) {
+        if (epoch != _hydrationEpoch) {
+          return _cachedCatalog;
+        }
         debugPrint('[AssetRegistryService] Remote catalog unavailable, using seed: $err');
       }
     }
 
-    _hydratedFromRemote = false;
-    loadCatalog(seedCatalog, scope: appScope);
-    return seedCatalog;
+    if (epoch != _hydrationEpoch) {
+      return _cachedCatalog;
+    }
+
+    if (!_hydrated) {
+      _hydratedFromRemote = false;
+      loadCatalog(seedCatalog, scope: appScope);
+    }
+    return _cachedCatalog;
   }
 
   String resolveAssetUrl(String pack, String assetPath, {String ext = 'png'}) {

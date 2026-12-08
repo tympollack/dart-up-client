@@ -1,11 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flame/components.dart';
 import 'package:flame/game.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sd_client/game/grid_layer.dart';
 import 'package:sd_client/game/entities/entities.dart';
 import 'package:sd_client/game/tactical_rts_component.dart';
+import 'package:sd_client/services/asset_registry_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   group('Tactical Hex Grid & Coordinates', () {
@@ -270,6 +276,108 @@ void main() {
         final hex = HexCoord.fromWorld(squad.position, customGrid.hexRadius);
         expect(customGrid.tiles.containsKey(hex), isTrue);
       }
+    });
+
+    test('Loads grid and accepts squad movement order when catalog request never completes', () async {
+      AssetRegistryService.instance.reset();
+      final neverCompletes = Completer<http.Response>();
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'dummy_anon_key',
+        httpClient: MockClient((_) => neverCompletes.future),
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      );
+      addTearDown(() {
+        AssetRegistryService.instance.reset();
+        client.dispose();
+      });
+
+      final rtsComponent = TacticalRTSComponent(
+        supabaseClient: client,
+        catalogTimeout: const Duration(milliseconds: 300),
+      );
+
+      final stopwatch = Stopwatch()..start();
+      await rtsComponent.onLoad();
+      stopwatch.stop();
+
+      // Tactical initialization must not block waiting for the stalled catalog request or timeout.
+      expect(stopwatch.elapsedMilliseconds, lessThan(250));
+      expect(AssetRegistryService.instance.isHydrated, isTrue);
+      expect(rtsComponent.gridComponent.grid.tiles.isNotEmpty, isTrue);
+      expect(rtsComponent.turrets.length, equals(2));
+      expect(rtsComponent.harvesters.length, equals(1));
+      expect(rtsComponent.squadUnits.length, equals(2));
+
+      final friendly = rtsComponent.squadUnits.first;
+      final originalWaypoints = List<Vector2>.from(friendly.waypoints);
+
+      rtsComponent.commandMoveTo(const HexCoord(0, 0));
+      expect(friendly.waypoints, isNot(equals(originalWaypoints)));
+      expect(friendly.isMoving, isTrue);
+
+      // Let the bounded catalog timeout finish cleanly without disrupting gameplay.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(AssetRegistryService.instance.isHydrated, isTrue);
+    });
+
+    test('Applies delayed remote catalog via swapRevision after tactical grid has loaded', () async {
+      AssetRegistryService.instance.reset();
+      final delayedCatalog = Completer<String>();
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'dummy_anon_key',
+        httpClient: MockClient((request) async {
+          final body = await delayedCatalog.future;
+          return http.Response(
+            body,
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      );
+      addTearDown(() {
+        AssetRegistryService.instance.reset();
+        client.dispose();
+      });
+
+      final rtsComponent = TacticalRTSComponent(
+        supabaseClient: client,
+        catalogTimeout: const Duration(seconds: 2),
+      );
+      await rtsComponent.onLoad();
+
+      final revisionBeforeRemote = AssetRegistryService.instance.swapRevision.value;
+      final revisionCompleter = Completer<int>();
+      void onRevision() {
+        if (!revisionCompleter.isCompleted) {
+          revisionCompleter.complete(AssetRegistryService.instance.swapRevision.value);
+        }
+      }
+
+      AssetRegistryService.instance.swapRevision.addListener(onRevision);
+      addTearDown(() => AssetRegistryService.instance.swapRevision.removeListener(onRevision));
+
+      delayedCatalog.complete(
+        jsonEncode([
+          {
+            'app_scope': 'dart-up',
+            'category': 'rts_unit',
+            'asset_key': 'squad-vanguard-raider',
+            'cdn_url': 'https://cdn.example.com/remote/vanguard_v2.png',
+            'metadata': {'format': 'png'},
+          },
+        ]),
+      );
+
+      final updatedRevision = await revisionCompleter.future.timeout(const Duration(seconds: 1));
+      expect(updatedRevision, greaterThan(revisionBeforeRemote));
+      expect(
+        AssetRegistryService.instance.resolveEntityAssetUrl('squad-vanguard-raider'),
+        'https://cdn.example.com/remote/vanguard_v2.png',
+      );
     });
   });
 }

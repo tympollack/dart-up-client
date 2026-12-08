@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sd_client/game/grid_layer.dart';
 import 'package:sd_client/services/asset_registry_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   group('TASK-PKG-APP-DARTUP: @digitalcanopy/assets Isometric Grid & RTS Entity Adapter', () {
@@ -90,6 +95,88 @@ void main() {
       );
       expect(empty, isNull);
       expect(corrupt, isNull);
+    });
+
+    test('hydrateCatalog falls back to seed catalog within bounded timeout on stalled Supabase request', () async {
+      final registry = AssetRegistryService.create();
+      final neverCompletes = Completer<http.Response>();
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'dummy_anon_key',
+        httpClient: MockClient((_) => neverCompletes.future),
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      );
+      addTearDown(client.dispose);
+
+      final stopwatch = Stopwatch()..start();
+      final assets = await registry.hydrateCatalog(
+        supabaseClient: client,
+        timeout: const Duration(milliseconds: 50),
+      );
+      stopwatch.stop();
+
+      expect(stopwatch.elapsedMilliseconds, lessThan(2000));
+      expect(registry.isHydrated, isTrue);
+      expect(assets.any((a) => a.assetKey == 'turret-defensive'), isTrue);
+      expect(
+        registry.resolveEntityAssetUrl('turret-defensive'),
+        '${AssetRegistryService.cdnBaseUrl}/scifi-rts/turrets/turret_defensive.png',
+      );
+    });
+
+    test('ensureSeedCatalogLoaded initializes immediately and later remote catalog bumps swapRevision', () async {
+      final registry = AssetRegistryService.create();
+      registry.ensureSeedCatalogLoaded();
+      expect(registry.isHydrated, isTrue);
+      final revisionAfterSeed = registry.swapRevision.value;
+
+      final delayed = Completer<String>();
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'dummy_anon_key',
+        httpClient: MockClient((request) async {
+          final body = await delayed.future;
+          return http.Response(
+            body,
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      );
+      addTearDown(client.dispose);
+
+      final pendingHydration = registry.hydrateCatalog(
+        supabaseClient: client,
+        timeout: const Duration(seconds: 2),
+      );
+
+      // Seed URL is available while remote request is in flight.
+      expect(
+        registry.resolveEntityAssetUrl('turret-defensive'),
+        '${AssetRegistryService.cdnBaseUrl}/scifi-rts/turrets/turret_defensive.png',
+      );
+
+      delayed.complete(
+        jsonEncode([
+          {
+            'app_scope': 'dart-up',
+            'category': 'rts_turret',
+            'asset_key': 'turret-defensive',
+            'cdn_url': 'https://cdn.example.com/remote/turret_v2.png',
+            'metadata': {'format': 'png'},
+          },
+        ]),
+      );
+
+      final hydratedAssets = await pendingHydration;
+      expect(hydratedAssets.length, equals(1));
+      expect(registry.swapRevision.value, greaterThan(revisionAfterSeed));
+      expect(
+        registry.resolveEntityAssetUrl('turret-defensive'),
+        'https://cdn.example.com/remote/turret_v2.png',
+      );
     });
   });
 }
