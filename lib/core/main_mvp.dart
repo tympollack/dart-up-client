@@ -6,10 +6,13 @@ import 'package:flame/game.dart';
 import 'package:flutter/material.dart';
 import 'package:flame/particles.dart';
 
+import 'package:sd_client/celestial/celestial_node_component.dart';
 import 'package:sd_client/swarm/swarm_manager.dart'; // NEW: Import our Boids engine
 import 'package:sd_client/hub/hub_client.dart'; // Hub integration
 import 'package:sd_client/game/grid_layer.dart';
 import 'package:sd_client/game/tactical_rts_component.dart';
+import 'package:sd_client/mock/mock_dartup_fixtures.dart';
+import 'package:sd_client/services/sector_repository.dart';
 import 'package:sd_client/services/telemetry/telemetry_dispatch_hook.dart';
 import 'package:sd_client/simulation/telemetry/telemetry_ring_buffer.dart';
 
@@ -46,16 +49,23 @@ class StarDartMVP extends FlameGame with TapCallbacks {
   StarDartMVP({
     String? matchId,
     this.enableRealtimePolling = true,
+    this.mockMode = kDartUpMockMode,
+    SectorRepository? sectorRepository,
     TelemetryRingBuffer? telemetryRingBuffer,
     TelemetryDispatchHook? telemetryDispatchHook,
   })  : matchId = matchId ?? HubClient.generateMatchId(),
+        _injectedSectorRepository = sectorRepository,
         _injectedTelemetryRingBuffer = telemetryRingBuffer,
         _injectedTelemetryDispatchHook = telemetryDispatchHook;
 
   final String matchId;
   final bool enableRealtimePolling;
+  final bool mockMode;
+  final SectorRepository? _injectedSectorRepository;
   final TelemetryRingBuffer? _injectedTelemetryRingBuffer;
   final TelemetryDispatchHook? _injectedTelemetryDispatchHook;
+  SectorRepository? _ownedSectorRepository;
+  SectorSnapshot? loadedSectorSnapshot;
   late final TelemetryRingBuffer telemetryRingBuffer;
   late final TelemetryDispatchHook telemetryDispatchHook;
   double _simulationTime = 0.0;
@@ -83,18 +93,29 @@ class StarDartMVP extends FlameGame with TapCallbacks {
           baseUrl: HubClient.sharedService.baseUrl,
           accessTokenProvider: () => HubClient.sharedService.accessToken,
         );
-    unawaited(telemetryDispatchHook.flushPendingQueue());
+    if (!mockMode) {
+      unawaited(telemetryDispatchHook.flushPendingQueue());
 
-    HubClient.sharedService.subscribeToMatchChannel(
-      matchId,
-      pollInterval: enableRealtimePolling ? null : Duration.zero,
-    );
+      HubClient.sharedService.subscribeToMatchChannel(
+        matchId,
+        pollInterval: enableRealtimePolling ? null : Duration.zero,
+      );
+    }
     gameWorld = World();
     add(gameWorld);
 
     // 1. GENERATE THE STARFIELD
     final starfield = Starfield(starCount: 500, fieldRadius: 3000);
     gameWorld.add(starfield);
+
+    // 1b. LOAD OFFLINE SANDBOX SECTOR WHEN DARTUP_MOCK_MODE=true
+    if (mockMode) {
+      final repo = _injectedSectorRepository ??
+          (_ownedSectorRepository = SectorRepository(mockMode: true));
+      final snapshot = await repo.fetchSector();
+      loadedSectorSnapshot = snapshot;
+      gameWorld.add(CelestialNodeComponent(nodeManager: snapshot.toNodeManager()));
+    }
 
     // 2. SPAWN THE TACTICAL RTS SUBSYSTEM (Kenney hex grid, turrets, harvesters, squad units)
     tacticalRTS = TacticalRTSComponent();
@@ -204,6 +225,16 @@ class StarDartMVP extends FlameGame with TapCallbacks {
   }
 
   Future<TelemetryDispatchResult> endMatch() async {
+    if (mockMode) {
+      debugPrint("Ending mock sandbox match (network disabled).");
+      return TelemetryDispatchResult(
+        matchId: matchId,
+        uploaded: false,
+        cachedOffline: true,
+        savedInMemoryOnly: true,
+        payloadSizeBytes: 0,
+      );
+    }
     debugPrint("Ending match and syncing to Hub...");
     unawaited(
       HubClient.postMatchResult(
@@ -223,7 +254,11 @@ class StarDartMVP extends FlameGame with TapCallbacks {
 
   @override
   void onRemove() {
-    HubClient.sharedService.activeMatchChannel?.unsubscribe();
+    _ownedSectorRepository?.dispose();
+    _ownedSectorRepository = null;
+    if (!mockMode) {
+      HubClient.sharedService.activeMatchChannel?.unsubscribe();
+    }
     super.onRemove();
   }
 }

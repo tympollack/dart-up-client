@@ -178,7 +178,10 @@ class MockDartUpFixtures {
       final double py = math.sin(t * 0.25) * 280.0;
       final double pvx = -math.sin(t * 0.25) * 105.0;
       final double pvy = math.cos(t * 0.25) * 70.0;
-      final double playerHull = math.max(15.0, 100.0 - (tick * 0.03));
+      final double playerHull = math.max(
+        15.0,
+        100.0 - (tick * 0.03) - (tick >= 600 ? 18.5 : 0.0),
+      );
 
       telemetryBuffer.recordEntityState(
         entityId: 1,
