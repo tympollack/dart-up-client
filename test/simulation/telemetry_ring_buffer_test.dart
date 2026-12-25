@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sd_client/services/telemetry/telemetry_event_packer.dart';
 import 'package:sd_client/simulation/telemetry/telemetry_ring_buffer.dart';
 
 void main() {
@@ -277,6 +278,75 @@ void main() {
       expect(buffer.length, equals(18000));
       // 18,000 ticks with 4 entities + 1,800 events completes in a few milliseconds
       expect(stopwatch.elapsedMilliseconds, lessThan(500));
+    });
+
+    test('Delta pack/unpack round-trips trajectories accurately under 120 KB budget', () {
+      final buffer = TelemetryRingBuffer(
+        capacityTicks: 2400,
+        maxEntitiesPerTick: 2,
+        eventCapacity: 256,
+      );
+      for (int tick = 0; tick < 2400; tick++) {
+        buffer.beginTick(tickNumber: tick, timestamp: tick * 0.05);
+        buffer.recordEntityState(
+          entityId: 1,
+          x: tick * 1.5,
+          y: tick * -0.75,
+          vx: 30.0,
+          vy: -15.0,
+          hull: 100.0,
+        );
+        if (tick % 120 == 0) {
+          buffer.recordWeaponEvent(
+            attackerId: 1,
+            targetId: 2,
+            sourceX: tick * 1.5,
+            sourceY: tick * -0.75,
+            targetX: tick * 1.5 + 40.0,
+            targetY: tick * -0.75,
+            damage: 12.0,
+          );
+        }
+      }
+
+      final packed = TelemetryEventPacker.pack(buffer, matchId: 'roundtrip_sim');
+      expect(packed.length, lessThan(kMaxSerializedMatchBytes));
+
+      final unpacked = TelemetryEventPacker.unpack(packed);
+      expect(unpacked.ticks.length, equals(2400));
+      expect(unpacked.events.length, equals(buffer.retainedEventCount));
+      expect(unpacked.ticks.last.entities.first.x, closeTo(2399 * 1.5, 0.02));
+      expect(unpacked.ticks.last.entities.first.y, closeTo(2399 * -0.75, 0.02));
+    });
+
+    test('Covers event cursor coordinate getters, sample clock, quantize/dequantize, and clear', () {
+      expect(TelemetryRingBuffer.dequantize(TelemetryRingBuffer.quantize(42.5)), closeTo(42.5, 0.01));
+
+      final buffer = TelemetryRingBuffer(capacityTicks: 8, eventCapacity: 8);
+      expect(buffer.advanceSampleClock(0.02), isFalse);
+      expect(buffer.advanceSampleClock(0.04), isTrue);
+
+      buffer.beginTick(tickNumber: 0, timestamp: 0.05);
+      buffer.recordWeaponEvent(
+        attackerId: 1,
+        targetId: 2,
+        sourceX: 10.0,
+        sourceY: 20.0,
+        targetX: 30.0,
+        targetY: 40.0,
+        damage: 15.5,
+      );
+      final cursor = TelemetryEventCursor();
+      expect(buffer.readRetainedEventAt(chronologicalEventIndex: 0, outCursor: cursor), isTrue);
+      expect(cursor.sourceX, closeTo(10.0, 0.01));
+      expect(cursor.sourceY, closeTo(20.0, 0.01));
+      expect(cursor.targetX, closeTo(30.0, 0.01));
+      expect(cursor.targetY, closeTo(40.0, 0.01));
+      expect(cursor.magnitude, closeTo(15.5, 0.01));
+
+      buffer.clear();
+      expect(buffer.length, equals(0));
+      expect(buffer.totalEventsRecorded, equals(0));
     });
   });
 }
