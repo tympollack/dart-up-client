@@ -23,6 +23,7 @@ class PlayerShipComponent extends PositionComponent {
     this.shakeAmplitude = 6.0,
     this.arrivalShakeAmplitude = 10.0,
     this.flashDuration = 0.4,
+    this.disableAnimations = false,
   }) : super(size: size, position: position, anchor: Anchor.center) {
     _basePosition = (position ?? Vector2.zero()).clone();
   }
@@ -38,6 +39,10 @@ class PlayerShipComponent extends PositionComponent {
   final double arrivalShakeAmplitude;
   /// How long the warp flash takes to fade out, in seconds.
   final double flashDuration;
+
+  /// When `true` (e.g. `MediaQuery.disableAnimations`), suppresses camera/ship
+  /// shake jitter and arrival white flashes.
+  bool disableAnimations;
 
   final math.Random _rng = math.Random();
   late Vector2 _basePosition;
@@ -104,6 +109,14 @@ class PlayerShipComponent extends PositionComponent {
     super.update(dt);
 
     final WarpState state = warpController.warpState;
+
+    if (disableAnimations) {
+      position.setFrom(_basePosition);
+      _flashing = false;
+      _flashElapsed = 0;
+      _lastObservedState = state;
+      return;
+    }
 
     if (state == WarpState.spooling) {
       // spoolProgress is already 0->1, already normalized by the
@@ -173,7 +186,7 @@ class PlayerShipComponent extends PositionComponent {
       canvas.drawRect(insetBounds, accentPaint);
     }
 
-    if (_flashing) {
+    if (_flashing && !disableAnimations) {
       final double t = (_flashElapsed / flashDuration).clamp(0.0, 1.0);
       final double opacity = 1.0 - t;
       canvas.drawRect(bounds, Paint()..color = Color.fromRGBO(255, 255, 255, opacity));

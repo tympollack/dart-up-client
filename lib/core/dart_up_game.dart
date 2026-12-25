@@ -113,6 +113,12 @@ class DartUpGame extends FlameGame with TapCallbacks {
   late final CombatVFXComponent combatVFXComponent;
   late final WarpWakeRenderComponent warpWakeRenderComponent;
 
+  /// Propagates `MediaQuery.disableAnimations` to ship and warp VFX components.
+  void setDisableAnimations(bool value) {
+    shipComponent.disableAnimations = value;
+    warpWakeRenderComponent.disableAnimations = value;
+  }
+
   // ---- Swarm isolate plumbing ----
   Isolate? _swarmIsolate;
   SendPort? _swarmCommandPort;
