@@ -1,9 +1,11 @@
 // =============================================================================
 // hub_api_service.dart
 //
-// SunShade Hub SSO, verified match result submission (with retry and
-// idempotency keys), @digitalcanopy/achievements milestone dispatching,
-// and Supabase Realtime spectator cheer stream integration.
+// SunShade Hub SSO & Flypack guest voucher authentication, verified match
+// result submission (with retry and `du:match:{matchId}:{userId}` idempotency),
+// `@digitalcanopy/logging` telemetry, `@digitalcanopy/achievements` milestone
+// dispatching, `@digitalcanopy/cadence` session rest guardrails, and Supabase
+// Realtime spectator cheer stream integration.
 // =============================================================================
 
 import 'dart:async';
@@ -70,9 +72,116 @@ class AchievementToastNotification {
   });
 }
 
+/// Structured log event emitted under `@digitalcanopy/logging`.
+class DartUpLogEvent {
+  const DartUpLogEvent({
+    required this.level,
+    required this.event,
+    required this.message,
+    required this.timestamp,
+    this.packageName = '@digitalcanopy/logging',
+    this.metadata = const {},
+  });
+
+  final String level; // 'info' | 'warn' | 'error'
+  final String event;
+  final String message;
+  final DateTime timestamp;
+  final String packageName;
+  final Map<String, Object?> metadata;
+
+  Map<String, Object?> toJson() => {
+        'package': packageName,
+        'level': level,
+        'event': event,
+        'message': message,
+        'timestamp': timestamp.toIso8601String(),
+        'metadata': metadata,
+      };
+}
+
+/// Rest prompt emitted by [DartUpCadenceGuard] (`@digitalcanopy/cadence`).
+class CadenceRestPrompt {
+  const CadenceRestPrompt({
+    required this.activePlayDuration,
+    required this.restInterval,
+    required this.message,
+    this.packageName = '@digitalcanopy/cadence',
+  });
+
+  final Duration activePlayDuration;
+  final Duration restInterval;
+  final String message;
+  final String packageName;
+}
+
+/// Session pacing and rest guardrail aligned with `@digitalcanopy/cadence`.
+class DartUpCadenceGuard {
+  DartUpCadenceGuard({
+    this.restInterval = const Duration(minutes: 45),
+  });
+
+  final Duration restInterval;
+  Duration _activePlay = Duration.zero;
+  Duration _nextPromptAt = Duration.zero;
+  CadenceRestPrompt? _activePrompt;
+  final StreamController<CadenceRestPrompt> _promptController =
+      StreamController<CadenceRestPrompt>.broadcast();
+  bool _disposed = false;
+
+  Duration get activePlayDuration => _activePlay;
+  bool get shouldPromptRest => _activePrompt != null;
+  CadenceRestPrompt? get activePrompt => _activePrompt;
+  Stream<CadenceRestPrompt> get restPrompts => _promptController.stream;
+
+  /// Accumulates active play time and triggers a rest prompt when [restInterval]
+  /// is reached. Returns the triggered prompt if newly emitted.
+  CadenceRestPrompt? recordActivePlay(Duration elapsed) {
+    if (_disposed || elapsed <= Duration.zero) return null;
+    if (_nextPromptAt == Duration.zero) {
+      _nextPromptAt = restInterval;
+    }
+    _activePlay += elapsed;
+    if (_activePrompt == null && _activePlay >= _nextPromptAt) {
+      final prompt = CadenceRestPrompt(
+        activePlayDuration: _activePlay,
+        restInterval: restInterval,
+        message:
+            'You have played ${_activePlay.inMinutes}m continuously. Consider taking a short break.',
+      );
+      _activePrompt = prompt;
+      if (!_promptController.isClosed) {
+        _promptController.add(prompt);
+      }
+      return prompt;
+    }
+    return null;
+  }
+
+  /// Dismisses the active rest prompt and schedules the next check.
+  void acknowledgeRestPrompt() {
+    _activePrompt = null;
+    _nextPromptAt = _activePlay + restInterval;
+  }
+
+  /// Resets session counters for a fresh play session.
+  void resetSession() {
+    _activePlay = Duration.zero;
+    _nextPromptAt = restInterval;
+    _activePrompt = null;
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _promptController.close();
+  }
+}
+
 /// Summary of a completed match submitted on Victory or Defeat screens.
 class MatchSummary {
   final String matchId;
+  final String? userId;
   final String gameName;
   final String opponentName;
   final String outcome; // 'victory' | 'defeat'
@@ -86,6 +195,7 @@ class MatchSummary {
 
   const MatchSummary({
     required this.matchId,
+    this.userId,
     this.gameName = 'Dart Up!',
     required this.opponentName,
     required this.outcome,
@@ -100,11 +210,15 @@ class MatchSummary {
 
   bool get isVictory => outcome.toLowerCase() == 'victory';
 
-  String get effectiveIdempotencyKey =>
-      idempotencyKey ?? 'dartup_match_${matchId}_${outcome.toLowerCase()}';
+  /// Canonical idempotency key formatted as `du:match:{matchId}:{userId}`.
+  String idempotencyKeyForUser(String? resolvedUserId) =>
+      idempotencyKey ?? 'du:match:$matchId:${resolvedUserId ?? userId ?? 'anonymous'}';
 
-  Map<String, dynamic> toJson() => {
+  String get effectiveIdempotencyKey => idempotencyKeyForUser(userId);
+
+  Map<String, dynamic> toJson({String? resolvedUserId}) => {
         'match_id': matchId,
+        'user_id': ?(resolvedUserId ?? userId),
         'game_name': gameName,
         'opponent_name': opponentName,
         'result': outcome.toLowerCase(),
@@ -114,7 +228,7 @@ class MatchSummary {
         'drones_deployed': dronesDeployed,
         'drones_hacked': dronesHacked,
         'feats_unlocked': featsUnlocked,
-        'idempotency_key': effectiveIdempotencyKey,
+        'idempotency_key': idempotencyKeyForUser(resolvedUserId),
       };
 }
 
@@ -383,6 +497,8 @@ class HubApiService {
   String? _accessToken;
   String? _refreshToken;
   String? _userId;
+  String? _guestVoucherCode;
+  String? _flypackNodeId;
   RealtimeMatchChannel? _activeMatchChannel;
   bool _disposed = false;
 
@@ -393,18 +509,64 @@ class HubApiService {
       {};
   final List<AchievementToastNotification> _toastHistory = [];
   final List<SpectatorCheerEvent> _activeCockpitCheers = [];
+  final List<DartUpLogEvent> _logHistory = [];
 
   final StreamController<AchievementToastNotification>
       _achievementToastController =
       StreamController<AchievementToastNotification>.broadcast();
   final StreamController<SpectatorCheerEvent> _spectatorCheerController =
       StreamController<SpectatorCheerEvent>.broadcast();
+  final StreamController<DartUpLogEvent> _logController =
+      StreamController<DartUpLogEvent>.broadcast();
 
   String? get accessToken => _accessToken;
   String? get refreshToken => _refreshToken;
   String? get userId => _userId;
-  bool get isAuthenticated => _accessToken != null && _accessToken!.isNotEmpty;
+  String? get guestVoucherCode => _guestVoucherCode;
+  String? get flypackNodeId => _flypackNodeId;
+  bool get isGuestVoucherSession =>
+      _guestVoucherCode != null && _guestVoucherCode!.isNotEmpty;
+  bool get isAuthenticated =>
+      (_accessToken != null && _accessToken!.isNotEmpty) ||
+      isGuestVoucherSession;
   bool get isDisposed => _disposed;
+
+  Stream<DartUpLogEvent> get logEvents => _logController.stream;
+  List<DartUpLogEvent> get logHistory => List.unmodifiable(_logHistory);
+
+  void _emitLog(
+    String level,
+    String event,
+    String message, {
+    Map<String, Object?> metadata = const {},
+  }) {
+    if (_disposed) return;
+    final entry = DartUpLogEvent(
+      level: level,
+      event: event,
+      message: message,
+      timestamp: DateTime.now().toUtc(),
+      metadata: metadata,
+    );
+    _logHistory.add(entry);
+    if (_logHistory.length > 250) {
+      _logHistory.removeAt(0);
+    }
+    if (!_logController.isClosed) {
+      _logController.add(entry);
+    }
+  }
+
+  Map<String, String> _authHeaders({Map<String, String> extra = const {}}) {
+    return {
+      ...extra,
+      if (_accessToken != null && _accessToken!.isNotEmpty)
+        'Authorization': 'Bearer $_accessToken',
+      if (isGuestVoucherSession) 'X-Flypack-Voucher': _guestVoucherCode!,
+      if (_flypackNodeId != null && _flypackNodeId!.isNotEmpty)
+        'X-Flypack-Node': _flypackNodeId!,
+    };
+  }
 
   RealtimeMatchChannel? get activeMatchChannel => _activeMatchChannel;
 
@@ -458,6 +620,40 @@ class HubApiService {
     _accessToken = accessToken;
     _refreshToken = refreshToken;
     _userId = userId ?? _tryDecodeJwtSub(accessToken);
+    _guestVoucherCode = null;
+    _flypackNodeId = null;
+    _emitLog(
+      'info',
+      'auth.session_set',
+      'Authenticated with SunShade Hub JWT session.',
+      metadata: {'user_id': _userId},
+    );
+  }
+
+  /// Authenticates a player using a local Flypack node guest voucher.
+  void authenticateWithGuestVoucher({
+    required String voucherCode,
+    required String flypackNodeId,
+    String? guestUserId,
+  }) {
+    final trimmedVoucher = voucherCode.trim();
+    final trimmedNode = flypackNodeId.trim();
+    if (trimmedVoucher.isEmpty || trimmedNode.isEmpty) {
+      throw ArgumentError('voucherCode and flypackNodeId must be non-empty.');
+    }
+    _accessToken = null;
+    _refreshToken = null;
+    _guestVoucherCode = trimmedVoucher;
+    _flypackNodeId = trimmedNode;
+    _userId = (guestUserId != null && guestUserId.trim().isNotEmpty)
+        ? guestUserId.trim()
+        : 'guest_${trimmedNode}_$trimmedVoucher';
+    _emitLog(
+      'info',
+      'auth.guest_voucher',
+      'Authenticated with local Flypack guest voucher.',
+      metadata: {'flypack_node_id': _flypackNodeId, 'user_id': _userId},
+    );
   }
 
   String? _extractFragmentParam(String fragment, String key) {
@@ -494,9 +690,18 @@ class HubApiService {
   /// header and automatic retry on transient 5xx or network failures.
   /// Also automatically dispatches any milestone feats included in [summary.featsUnlocked].
   Future<MatchSubmissionResult> submitMatchResult(MatchSummary summary) async {
-    final String idempotencyKey = summary.effectiveIdempotencyKey;
+    final String idempotencyKey = summary.idempotencyKeyForUser(_userId);
 
     if (!isAuthenticated) {
+      _emitLog(
+        'warn',
+        'match.submit_unauthenticated',
+        'Skipped match submission due to missing Hub session or guest voucher.',
+        metadata: {
+          'match_id': summary.matchId,
+          'idempotency_key': idempotencyKey,
+        },
+      );
       return MatchSubmissionResult(
         ok: false,
         statusCode: 401,
@@ -507,12 +712,14 @@ class HubApiService {
     }
 
     final Uri url = Uri.parse('$baseUrl/api/matches/ingest');
-    final String encodedBody = jsonEncode(summary.toJson());
-    final Map<String, String> headers = {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer $_accessToken',
-      'Idempotency-Key': idempotencyKey,
-    };
+    final String encodedBody =
+        jsonEncode(summary.toJson(resolvedUserId: _userId));
+    final Map<String, String> headers = _authHeaders(
+      extra: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+    );
 
     int attempts = 0;
     String? lastError;
@@ -543,6 +750,17 @@ class HubApiService {
         if (response.statusCode >= 200 &&
             response.statusCode < 300 &&
             bodyError == null) {
+          _emitLog(
+            'info',
+            'match.submit_succeeded',
+            'Submitted match result to SunShade Hub.',
+            metadata: {
+              'match_id': summary.matchId,
+              'idempotency_key': idempotencyKey,
+              'attempts': attempts,
+              'status_code': response.statusCode,
+            },
+          );
           // Trigger achievement milestones included in match summary
           for (final featId in summary.featsUnlocked) {
             final feat = DartUpMilestoneFeat.fromId(featId);
@@ -574,10 +792,32 @@ class HubApiService {
       }
 
       if (attempts < maxRetries && retryDelay > Duration.zero) {
+        _emitLog(
+          'warn',
+          'match.submit_retry',
+          'Retrying match submission after transient error.',
+          metadata: {
+            'match_id': summary.matchId,
+            'attempt': attempts,
+            'status_code': lastStatus,
+          },
+        );
         await Future<void>.delayed(retryDelay);
       }
     }
 
+    _emitLog(
+      'error',
+      'match.submit_failed',
+      'Match submission failed after retries.',
+      metadata: {
+        'match_id': summary.matchId,
+        'idempotency_key': idempotencyKey,
+        'attempts': attempts,
+        'status_code': lastStatus,
+        'error': lastError,
+      },
+    );
     debugPrint('[HubApiService] submitMatchResult failed: $lastError');
     return MatchSubmissionResult(
       ok: false,
@@ -652,11 +892,12 @@ class HubApiService {
           try {
             final response = await _httpClient.post(
               url,
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $_accessToken',
-                'Idempotency-Key': 'ach_${matchId}_${feat.id}',
-              },
+              headers: _authHeaders(
+                extra: {
+                  'Content-Type': 'application/json',
+                  'Idempotency-Key': 'ach_${matchId}_${feat.id}',
+                },
+              ),
               body: jsonEncode({
                 'package': '@digitalcanopy/achievements',
                 'achievement_code': feat.achievementCode,
@@ -679,6 +920,16 @@ class HubApiService {
                 parsed?['error'] == null) {
               synced = true;
               _syncedFeatIds.add(feat.id);
+              _emitLog(
+                'info',
+                'achievement.unlocked',
+                'Synced milestone feat to @digitalcanopy/achievements.',
+                metadata: {
+                  'feat_id': feat.id,
+                  'achievement_code': feat.achievementCode,
+                  'match_id': matchId,
+                },
+              );
               break;
             }
 
@@ -777,6 +1028,7 @@ class HubApiService {
     _activeMatchChannel = null;
     _achievementToastController.close();
     _spectatorCheerController.close();
+    _logController.close();
     if (_ownsHttpClient) {
       _httpClient.close();
     }

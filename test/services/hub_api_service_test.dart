@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sd_client/hub/hub_client.dart';
+import 'package:sd_client/services/dartup_achievements_bridge.dart';
 
 void main() {
   group('TASK-DARTUP-HUB-SDK-BRIDGE: HubApiService, Achievements & Spectator Cheers', () {
@@ -85,7 +86,7 @@ void main() {
 
       expect(result.ok, isTrue);
       expect(result.attempts, equals(2));
-      expect(capturedIdempotencyKey, equals('dartup_match_m_101_victory'));
+      expect(capturedIdempotencyKey, equals('du:match:m_101:u_1'));
       expect(achievementCalls, equals(3));
       expect(
         unlockedCodes,
@@ -344,6 +345,79 @@ void main() {
       expect(service.syncedFeatIds.contains('star_dart_siege_survivor'), isTrue);
       expect(unlockAttempts, equals(2));
 
+      service.dispose();
+    });
+
+    test('Supports Flypack guest voucher mode, @digitalcanopy/logging, @digitalcanopy/cadence, and DartUpAchievementsBridge', () async {
+      String? seenVoucher;
+      String? seenNode;
+      String? seenIdempotency;
+
+      final mockClient = MockClient((http.Request request) async {
+        seenVoucher = request.headers['X-Flypack-Voucher'];
+        seenNode = request.headers['X-Flypack-Node'];
+        if (request.url.path == '/api/matches/ingest') {
+          seenIdempotency = request.headers['Idempotency-Key'];
+          return http.Response(jsonEncode({'status': 'ok'}), 200);
+        }
+        if (request.url.path == '/api/achievements/unlock') {
+          return http.Response(jsonEncode({'unlocked': true}), 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final service = HubApiService(
+        httpClient: mockClient,
+        maxRetries: 2,
+        retryDelay: Duration.zero,
+      );
+      service.authenticateWithGuestVoucher(
+        voucherCode: 'FLY-999',
+        flypackNodeId: 'node-west-1',
+        guestUserId: 'guest_42',
+      );
+      expect(service.isGuestVoucherSession, isTrue);
+      expect(service.isAuthenticated, isTrue);
+
+      final cadence = DartUpCadenceGuard(
+        restInterval: const Duration(minutes: 30),
+      );
+      final bridge = DartUpAchievementsBridge(
+        hubApiService: service,
+        cadenceGuard: cadence,
+      );
+
+      final res = await bridge.submitCompletedMatch(
+        const MatchSummary(
+          matchId: 'm_fly_1',
+          opponentName: 'Star Dart Boss',
+          outcome: 'victory',
+          moves: 18,
+          durationSeconds: 1800,
+        ),
+      );
+
+      expect(res.ok, isTrue);
+      expect(seenVoucher, equals('FLY-999'));
+      expect(seenNode, equals('node-west-1'));
+      expect(seenIdempotency, equals('du:match:m_fly_1:guest_42'));
+      expect(cadence.shouldPromptRest, isTrue);
+      expect(cadence.activePrompt?.packageName, equals('@digitalcanopy/cadence'));
+      cadence.acknowledgeRestPrompt();
+      expect(cadence.shouldPromptRest, isFalse);
+
+      await bridge.recordSmugglerRingCrack(matchId: 'm_fly_1');
+      expect(
+        service.logHistory.any((l) => l.packageName == '@digitalcanopy/logging'),
+        isTrue,
+      );
+      expect(
+        service.logHistory.any((l) => l.event == 'match.submit_succeeded'),
+        isTrue,
+      );
+
+      bridge.dispose();
+      cadence.dispose();
       service.dispose();
     });
   });
