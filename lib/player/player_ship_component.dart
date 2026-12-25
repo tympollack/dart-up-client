@@ -65,12 +65,12 @@ class PlayerShipComponent extends PositionComponent {
   String? get equippedTrailSkinId => _equippedTrailSkinId;
   String? get equippedTrailSkinUrl => _equippedTrailSkinUrl;
 
-  /// Applies the cosmetic hull tint loaded from `@sunshade/assets` cabinet profile.
+  /// Applies the cosmetic hull tint loaded from `@digitalcanopy/assets` cabinet profile.
   void applyHullTint(int argbHex) {
     _hullPaint.color = Color(argbHex);
   }
 
-  /// Configures equipped cosmetic skin manifests from `@sunshade/assets` CDN URLs.
+  /// Configures equipped cosmetic skin manifests from `@digitalcanopy/assets` CDN URLs.
   ///
   /// Immediately styles the hull with [primaryTintHex] and applies cosmetic accent
   /// trim if a custom hull skin is equipped. CDN URLs and skin IDs are retained for
