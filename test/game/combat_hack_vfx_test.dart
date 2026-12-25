@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flame/components.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sd_client/celestial/celestial_node_manager.dart';
 import 'package:sd_client/combat/combat_manager.dart';
@@ -8,6 +9,7 @@ import 'package:sd_client/combat/enemy_director.dart';
 import 'package:sd_client/combat/fighter_roster.dart';
 import 'package:sd_client/game/components/vfx/vfx_components.dart';
 import 'package:sd_client/player/hacking_controller.dart';
+import 'package:sd_client/player/player_ship_component.dart';
 import 'package:sd_client/player/ship_warp_controller.dart';
 import 'package:sd_client/swarm/drone_swarm_economy.dart';
 
@@ -260,6 +262,57 @@ void main() {
 
       wakeRenderer.onRemove();
       expect(wakeRenderer.activeWakeCount, equals(0));
+    });
+
+    test('Respects disableAnimations by suppressing warp-spool pulse and ship shake jitter', () {
+      final economy = DroneSwarmEconomy(maxFleetSize: 10);
+      final roster = FighterRoster(maxFighterCount: 4);
+      final warpController = ShipWarpController(
+        economy: economy,
+        fighterRoster: roster,
+      );
+      const dest = PlanetNode(
+        id: 'dest-reduced-motion',
+        x: 500,
+        y: 0,
+        interactionRadius: 150,
+        factionAlignment: 'neutral',
+      );
+
+      final wakeRenderer = WarpWakeRenderComponent(
+        warpController: warpController,
+        disableAnimations: true,
+      );
+      final ship = PlayerShipComponent(
+        warpController: warpController,
+        size: Vector2(48, 48),
+        position: Vector2(100, 200),
+        disableAnimations: true,
+      );
+
+      warpController.commandWarp(
+        targetNode: dest,
+        shipX: 100,
+        shipY: 200,
+        driveType: WarpDriveType.ftl,
+      );
+      warpController.update(10.0); // 50% spool
+      expect(wakeRenderer.currentSpoolShakeIntensity, equals(0.0));
+
+      ship.update(0.016);
+      expect(ship.position.x, equals(100.0));
+      expect(ship.position.y, equals(200.0));
+
+      // Complete warp into arriving window -> shake still suppressed
+      warpController.update(10.5);
+      expect(wakeRenderer.currentSpoolShakeIntensity, equals(0.0));
+      ship.update(0.016);
+      expect(ship.position.x, equals(ship.basePosition.x));
+      expect(ship.position.y, equals(ship.basePosition.y));
+
+      // Re-enabling animations restores spool/arrival pulse intensity
+      wakeRenderer.disableAnimations = false;
+      expect(wakeRenderer.currentSpoolShakeIntensity, greaterThan(0.0));
     });
   });
 }
