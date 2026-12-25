@@ -4,10 +4,11 @@ import 'package:flame/game.dart';
 import 'package:sd_client/core/main_mvp.dart';
 import 'package:sd_client/hub/hub_client.dart';
 import 'package:sd_client/hub/auth_entry_gate.dart';
+import 'package:sd_client/services/auth_callback_bridge.dart';
 import 'package:sd_client/services/sso_auth_service.dart';
 import 'package:sd_client/services/telemetry/telemetry_dispatch_hook.dart';
 
-void main() async {
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // 1. Initialize Supabase if configured via --dart-define
@@ -20,7 +21,11 @@ void main() async {
   final authService = SsoAuthService();
   await authService.hydrateFromCookie();
 
-  // 4. Flush any pending offline-cached telemetry recaps on app launch
+  // 4. Listen for native deep-link SSO callbacks (Android/Windows)
+  final authCallbackBridge = AuthCallbackBridge(initialArgs: args);
+  await authCallbackBridge.initialize();
+
+  // 5. Flush any pending offline-cached telemetry recaps on app launch
   final startupTelemetryHook = TelemetryDispatchHook(
     baseUrl: HubClient.sharedService.baseUrl,
     accessTokenProvider: () => HubClient.sharedService.accessToken,
@@ -37,6 +42,7 @@ void main() async {
       ),
       home: AuthEntryGate(
         authService: authService,
+        onLoginCallback: authCallbackBridge.callbackStream,
         child: GameWidget(
           game: StarDartMVP(),
           overlayBuilderMap: {
