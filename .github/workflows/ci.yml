@@ -1,0 +1,178 @@
+name: Dart Up! CI
+
+on:
+  push:
+    branches:
+      - staging
+      - main
+  pull_request:
+    branches:
+      - staging
+      - main
+
+jobs:
+  analyze-and-test:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze source
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+  build-web:
+    name: Build Web Release
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://rweehbzsflhhtwjrjnvy.supabase.co' }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      HUB_API_URL: ${{ vars.HUB_API_URL || 'https://hub-stag.sunshade.icu' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build web release
+        shell: bash
+        run: |
+          DART_DEFINES=(
+            "--dart-define=SUPABASE_URL=${SUPABASE_URL}"
+            "--dart-define=HUB_API_URL=${HUB_API_URL}"
+          )
+          if [ -n "${SUPABASE_ANON_KEY}" ]; then
+            DART_DEFINES+=("--dart-define=SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}")
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::notice::PR build running without SUPABASE_ANON_KEY secret (guest login will use local placeholder)."
+          else
+            echo "::warning::SUPABASE_ANON_KEY secret is not configured; Supabase guest sign-in will be disabled in this artifact."
+          fi
+          flutter build web --release "${DART_DEFINES[@]}"
+
+      - name: Emit and verify health endpoint
+        run: |
+          npm ci
+          npm run health:emit
+          npm run health:verify
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-up-web
+          path: build/web
+
+  build-android:
+    name: Build Android Release (Obfuscated)
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://rweehbzsflhhtwjrjnvy.supabase.co' }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      HUB_API_URL: ${{ vars.HUB_API_URL || 'https://hub-stag.sunshade.icu' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build obfuscated Android APK
+        shell: bash
+        run: |
+          DART_DEFINES=(
+            "--dart-define=SUPABASE_URL=${SUPABASE_URL}"
+            "--dart-define=HUB_API_URL=${HUB_API_URL}"
+          )
+          if [ -n "${SUPABASE_ANON_KEY}" ]; then
+            DART_DEFINES+=("--dart-define=SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}")
+          else
+            echo "::warning::SUPABASE_ANON_KEY secret is not configured; Supabase guest sign-in will be disabled in this APK."
+          fi
+          flutter build apk --release --obfuscate --split-debug-info=build/debug-info "${DART_DEFINES[@]}"
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-up-android
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    name: Build Windows Release
+    runs-on: windows-latest
+    needs: analyze-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://rweehbzsflhhtwjrjnvy.supabase.co' }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      HUB_API_URL: ${{ vars.HUB_API_URL || 'https://hub-stag.sunshade.icu' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release
+        shell: pwsh
+        run: |
+          $defines = @(
+            "--dart-define=SUPABASE_URL=$env:SUPABASE_URL",
+            "--dart-define=HUB_API_URL=$env:HUB_API_URL"
+          )
+          if ($env:SUPABASE_ANON_KEY) {
+            $defines += "--dart-define=SUPABASE_ANON_KEY=$env:SUPABASE_ANON_KEY"
+          } else {
+            Write-Output "::warning::SUPABASE_ANON_KEY secret is not configured; Supabase guest sign-in will be disabled in this Windows build."
+          }
+          flutter build windows --release @defines
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dart-up-windows
+          path: build/windows/x64/runner/Release
