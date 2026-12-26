@@ -25,6 +25,7 @@ class WarpWakeRenderComponent extends PositionComponent {
     this.maxWakes = 64,
     this.subwarpTrailLength = 120.0,
     this.ftlTearBaseRadius = 28.0,
+    this.disableAnimations = false,
   })  : _wakeX = Float32List(maxWakes),
         _wakeY = Float32List(maxWakes),
         _wakeVecX = Float32List(maxWakes),
@@ -42,6 +43,10 @@ class WarpWakeRenderComponent extends PositionComponent {
   final int maxWakes;
   final double subwarpTrailLength;
   final double ftlTearBaseRadius;
+
+  /// When `true` (e.g. `MediaQuery.disableAnimations`), suppresses animated
+  /// warp-spool pulse/shake rings while continuing to draw static wakes.
+  bool disableAnimations;
 
   final Float32List _wakeX;
   final Float32List _wakeY;
@@ -88,7 +93,11 @@ class WarpWakeRenderComponent extends PositionComponent {
   int get activeWakeCount => _activeWakeCount;
 
   /// Current normalized warp-spool shake intensity in `[0.0, 1.0]`.
+  /// Always `0.0` when [disableAnimations] is `true`.
   double get currentSpoolShakeIntensity {
+    if (disableAnimations) {
+      return 0.0;
+    }
     if (warpController.warpState == WarpState.spooling) {
       return warpController.spoolProgress.clamp(0.0, 1.0);
     }

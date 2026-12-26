@@ -58,7 +58,7 @@ class HubClient {
         ok: false,
         statusCode: 401,
         attempts: 0,
-        idempotencyKey: 'dartup_match_${resolvedMatchId}_${result.toLowerCase()}',
+        idempotencyKey: 'du:match:$resolvedMatchId:${sharedService.userId ?? 'anonymous'}',
         error: 'No access token available.',
       );
     }

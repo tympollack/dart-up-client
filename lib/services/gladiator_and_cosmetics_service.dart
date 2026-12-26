@@ -3,7 +3,7 @@
 //
 // Live audience Gladiator drop event listener (`solar_flare`, `drone_swarm`,
 // `supply_crate`) and Hub cosmetic loadout profile loader resolving
-// `Smuggler Hull` and drone swarm trail manifests via `@sunshade/assets` CDN URLs.
+// `Smuggler Hull` and drone swarm trail manifests via `@digitalcanopy/assets` CDN URLs.
 // =============================================================================
 
 import 'dart:async';
@@ -118,29 +118,42 @@ class GladiatorSpawnRecord {
 }
 
 /// Resolved sprite manifest for a player's equipped Hub cabinet cosmetics
-/// via `@sunshade/assets` Cloudflare R2 CDN URLs.
+/// via `@digitalcanopy/assets` Cloudflare R2 CDN URLs with bundled local
+/// fallback sprite paths.
 class CosmeticSpriteManifest {
   final String hullSkinId;
   final String hullDisplayName;
   final String hullSpriteCdnUrl;
+  final String localHullFallbackAsset;
   final String swarmTrailId;
   final String swarmTrailDisplayName;
   final String swarmTrailSpriteCdnUrl;
+  final String localTrailFallbackAsset;
   final int primaryTintHex;
+  final bool usingLocalFallback;
+
+  static const String defaultLocalHullAsset =
+      'assets/sprites/smuggler_hull_default.png';
+  static const String defaultLocalTrailAsset =
+      'assets/sprites/ion_cyan_trail_default.png';
 
   const CosmeticSpriteManifest({
     required this.hullSkinId,
     required this.hullDisplayName,
     required this.hullSpriteCdnUrl,
+    this.localHullFallbackAsset = defaultLocalHullAsset,
     required this.swarmTrailId,
     required this.swarmTrailDisplayName,
     required this.swarmTrailSpriteCdnUrl,
+    this.localTrailFallbackAsset = defaultLocalTrailAsset,
     this.primaryTintHex = 0xFF00E5FF,
+    this.usingLocalFallback = false,
   });
 
-  static const String defaultCdnBaseUrl = 'https://assets.sunshade.icu/@sunshade/assets';
+  static const String defaultCdnBaseUrl =
+      'https://assets.sunshade.icu/@digitalcanopy/assets';
 
-  /// Resolves a deterministic `@sunshade/assets` CDN URL for an asset category and ID.
+  /// Resolves a deterministic `@digitalcanopy/assets` CDN URL for an asset category and ID.
   static String resolveAssetCdnUrl(
     String category,
     String assetId, {
@@ -151,9 +164,26 @@ class CosmeticSpriteManifest {
     return '$cleanBase/dart-up/$category/$cleanId/manifest.json';
   }
 
+  /// Bundled offline fallback manifest used when CDN or Hub profile fetch fails.
+  factory CosmeticSpriteManifest.localFallback({
+    String cdnBaseUrl = defaultCdnBaseUrl,
+  }) {
+    return CosmeticSpriteManifest.fromProfileJson(
+      const {
+        'hull_skin_id': 'smuggler_hull_mk1',
+        'hull_display_name': 'Smuggler Hull',
+        'swarm_trail_id': 'ion_cyan_trail',
+        'swarm_trail_display_name': 'Ion Cyan Swarm Trail',
+      },
+      cdnBaseUrl: cdnBaseUrl,
+      usingLocalFallback: true,
+    );
+  }
+
   factory CosmeticSpriteManifest.fromProfileJson(
     Map<String, dynamic> json, {
     String cdnBaseUrl = defaultCdnBaseUrl,
+    bool usingLocalFallback = false,
   }) {
     final Map<String, dynamic> equipped =
         json['equipped_cosmetics'] is Map<String, dynamic>
@@ -190,6 +220,7 @@ class CosmeticSpriteManifest {
       swarmTrailDisplayName: trailName,
       swarmTrailSpriteCdnUrl: trailUrl,
       primaryTintHex: tint,
+      usingLocalFallback: usingLocalFallback,
     );
   }
 }
@@ -335,7 +366,7 @@ class GladiatorMatchListener {
   }
 
   /// Fetches the player's equipped `Smuggler Hull` and drone swarm trail IDs
-  /// from the Hub profile API and resolves sprite manifests via `@sunshade/assets` CDN URLs.
+  /// from the Hub profile API and resolves sprite manifests via `@digitalcanopy/assets` CDN URLs.
   Future<CosmeticSpriteManifest> loadEquippedCosmetics() async {
     if (hubApiService.isAuthenticated) {
       final Uri url = Uri.parse('${hubApiService.baseUrl}/api/profile/cosmetics');
@@ -364,13 +395,7 @@ class GladiatorMatchListener {
       }
     }
 
-    final fallback = CosmeticSpriteManifest.fromProfileJson(
-      const {
-        'hull_skin_id': 'smuggler_hull_mk1',
-        'hull_display_name': 'Smuggler Hull',
-        'swarm_trail_id': 'ion_cyan_trail',
-        'swarm_trail_display_name': 'Ion Cyan Swarm Trail',
-      },
+    final fallback = CosmeticSpriteManifest.localFallback(
       cdnBaseUrl: cdnBaseUrl,
     );
     _equippedCosmetics = fallback;

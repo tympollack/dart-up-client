@@ -7,7 +7,8 @@ import 'package:sd_client/celestial/celestial_node_manager.dart';
 import 'package:sd_client/combat/enemy_director.dart';
 import 'package:sd_client/combat/fighter_roster.dart';
 import 'package:sd_client/player/ship_warp_controller.dart';
-import 'package:sd_client/services/gladiator_and_cosmetics_service.dart';
+import 'package:sd_client/services/cosmetic_skin_loader.dart';
+import 'package:sd_client/services/gladiator_drop_listener.dart';
 import 'package:sd_client/services/hub_api_service.dart';
 import 'package:sd_client/swarm/drone_swarm_economy.dart';
 
@@ -102,7 +103,7 @@ void main() {
       hubService.dispose();
     });
 
-    test('Loads equipped Smuggler Hull and drone swarm trail cosmetics from Hub profile and resolves @sunshade/assets CDN URLs', () async {
+    test('Loads equipped Smuggler Hull and drone swarm trail cosmetics from Hub profile and resolves @digitalcanopy/assets CDN URLs', () async {
       final mockClient = MockClient((http.Request req) async {
         if (req.url.path == '/api/profile/cosmetics') {
           return http.Response(
@@ -142,16 +143,48 @@ void main() {
       expect(manifest.hullDisplayName, equals('Smuggler Hull (Crimson)'));
       expect(
         manifest.hullSpriteCdnUrl,
-        equals('https://assets.sunshade.icu/@sunshade/assets/dart-up/hulls/smuggler_hull_crimson/manifest.json'),
+        equals('https://assets.sunshade.icu/@digitalcanopy/assets/dart-up/hulls/smuggler_hull_crimson/manifest.json'),
       );
       expect(manifest.swarmTrailId, equals('void_ember_trail'));
       expect(
         manifest.swarmTrailSpriteCdnUrl,
-        equals('https://assets.sunshade.icu/@sunshade/assets/dart-up/trails/void_ember_trail/manifest.json'),
+        equals('https://assets.sunshade.icu/@digitalcanopy/assets/dart-up/trails/void_ember_trail/manifest.json'),
       );
       expect(manifest.primaryTintHex, equals(0xFFFF3B3B));
+      expect(manifest.usingLocalFallback, isFalse);
 
       listener.dispose();
+      hubService.dispose();
+    });
+
+    test('CosmeticSkinLoader falls back gracefully to bundled local sprites on missing/404 CDN responses', () async {
+      final notFoundClient = MockClient((http.Request req) async {
+        return http.Response('Not Found', 404);
+      });
+      final hubService = HubApiService(httpClient: notFoundClient);
+      hubService.authenticateWithSession(accessToken: 'jwt_fallback_test');
+
+      final loader = CosmeticSkinLoader(
+        hubApiService: hubService,
+        httpClient: notFoundClient,
+      );
+
+      final manifest = await loader.loadEquippedManifest();
+      expect(manifest.usingLocalFallback, isTrue);
+      expect(
+        manifest.localHullFallbackAsset,
+        equals(CosmeticSpriteManifest.defaultLocalHullAsset),
+      );
+      expect(
+        manifest.localTrailFallbackAsset,
+        equals(CosmeticSpriteManifest.defaultLocalTrailAsset),
+      );
+      expect(
+        await loader.isCdnManifestAvailable(manifest.hullSpriteCdnUrl),
+        isFalse,
+      );
+
+      loader.dispose();
       hubService.dispose();
     });
 
