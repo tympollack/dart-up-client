@@ -10,6 +10,6 @@
     "postinstall": "sunshade-health-emit --app-id dart-up --display-name \"Dart Up!\" --out web/api/health.json"
   },
   "devDependencies": {
-    "@digitalcanopy/health": "^0.2.0"
+    "@digitalcanopy/health": "^0.2.1"
   }
 }
