@@ -13,6 +13,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:sd_client/services/daily_rally_counter_service.dart';
+
+export 'package:sd_client/services/daily_rally_counter_service.dart';
 
 /// Supported in-game milestone feats mapped to `@digitalcanopy/achievements` triggers.
 enum DartUpMilestoneFeat {
@@ -240,6 +243,7 @@ class MatchSubmissionResult {
   final String idempotencyKey;
   final String? error;
   final Map<String, dynamic>? data;
+  final DailyRallyStatus? dailyRally;
 
   const MatchSubmissionResult({
     required this.ok,
@@ -248,6 +252,7 @@ class MatchSubmissionResult {
     required this.idempotencyKey,
     this.error,
     this.data,
+    this.dailyRally,
   });
 }
 
@@ -769,12 +774,18 @@ class HubApiService {
             }
           }
 
+          final dynamic rawRally = parsedData?['daily_rally'];
+          final DailyRallyStatus? dailyRally = rawRally is Map<String, dynamic>
+              ? DailyRallyStatus.tryParse(rawRally)
+              : null;
+
           return MatchSubmissionResult(
             ok: true,
             statusCode: response.statusCode,
             attempts: attempts,
             idempotencyKey: idempotencyKey,
             data: parsedData,
+            dailyRally: dailyRally,
           );
         }
 

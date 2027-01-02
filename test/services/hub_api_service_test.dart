@@ -420,5 +420,52 @@ void main() {
       cadence.dispose();
       service.dispose();
     });
+
+    test('submitMatchResult parses daily_rally payload when returned by Hub ingest', () async {
+      final mockClient = MockClient((http.Request request) async {
+        if (request.url.path == '/api/matches/ingest') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'queued': true,
+              'daily_rally': {
+                'matches_today': 2,
+                'reward_eligible': true,
+                'remaining_for_cap': 3,
+                'utc_date': '2027-01-02',
+                'daily_cap': 5,
+                'key': 'dartup:rally:2027-01-02:u_rally',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final service = HubApiService(
+        httpClient: mockClient,
+        maxRetries: 1,
+        retryDelay: Duration.zero,
+      );
+      service.authenticateWithSession(accessToken: 'jwt_rally', userId: 'u_rally');
+
+      final res = await service.submitMatchResult(
+        const MatchSummary(
+          matchId: 'm_rally_2',
+          opponentName: 'Star Dart Boss',
+          outcome: 'victory',
+          moves: 24,
+        ),
+      );
+
+      expect(res.ok, isTrue);
+      expect(res.dailyRally, isNotNull);
+      expect(res.dailyRally!.matchesToday, equals(2));
+      expect(res.dailyRally!.rewardEligible, isTrue);
+      expect(res.dailyRally!.remainingForCap, equals(3));
+      expect(res.dailyRally!.key, equals('dartup:rally:2027-01-02:u_rally'));
+      service.dispose();
+    });
   });
 }
